@@ -50,6 +50,17 @@ public enum CodexBarConfigValidator {
     }
 
     private static func validateMagpie(_ magpie: MagpieSourceConfig?, issues: inout [CodexBarConfigIssue]) {
+        for (index, remote) in (magpie?.remoteGateways ?? []).enumerated() {
+            let raw = remote.usageURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.isEmpty || MagpieQuotasReader.quotasURL(from: raw) == nil {
+                issues.append(CodexBarConfigIssue(
+                    severity: .error,
+                    provider: nil,
+                    field: "magpie.remoteGateways[\(index)].usageURL",
+                    code: "invalid_magpie_remote_usage_url",
+                    message: "A remote magpie usage URL must be an http(s) URL."))
+            }
+        }
         guard let raw = magpie?.quotasURL?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty
         else { return }

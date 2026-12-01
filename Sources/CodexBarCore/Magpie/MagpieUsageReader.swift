@@ -1,6 +1,6 @@
 import Foundation
 
-/// Spend and token counts for one stretch of magpie's usage: the whole window, or one day of it.
+/// Spend and token counts for one stretch of magpie's usage: today, or the whole window.
 public struct MagpieUsageTotals: Sendable, Equatable {
     public let cost: Double
     public let inputTokens: Int
@@ -31,61 +31,78 @@ public struct MagpieUsageTotals: Sendable, Equatable {
         guard prompt > 0 else { return nil }
         return Double(self.cacheReadTokens) / Double(prompt)
     }
-}
 
-/// One day of magpie's usage series, keyed by the calendar date magpie wrote for it rather than an
-/// instant: magpie stamps each day at the gateway's own midnight, which need not be the Mac's.
-public struct MagpieUsageDay: Sendable, Equatable {
-    /// The `YYYY-MM-DD` prefix of the series entry's `time`, which carries the gateway's offset.
-    public let dayKey: String
-    public let totals: MagpieUsageTotals
+    static func + (lhs: Self, rhs: Self) -> Self {
+        Self(
+            cost: lhs.cost + rhs.cost,
+            inputTokens: lhs.inputTokens + rhs.inputTokens,
+            outputTokens: lhs.outputTokens + rhs.outputTokens,
+            cacheReadTokens: lhs.cacheReadTokens + rhs.cacheReadTokens,
+            cacheWriteTokens: lhs.cacheWriteTokens + rhs.cacheWriteTokens)
+    }
 
-    public init(dayKey: String, totals: MagpieUsageTotals) {
-        self.dayKey = dayKey
-        self.totals = totals
+    static func += (lhs: inout Self, rhs: Self) {
+        lhs = lhs + rhs
+    }
+
+    /// `self` without `part`, never below zero: a provider's share and the total are summed by
+    /// magpie separately, so rounding must not push a count negative.
+    func subtracting(_ part: Self) -> Self {
+        Self(
+            cost: max(0, self.cost - part.cost),
+            inputTokens: max(0, self.inputTokens - part.inputTokens),
+            outputTokens: max(0, self.outputTokens - part.outputTokens),
+            cacheReadTokens: max(0, self.cacheReadTokens - part.cacheReadTokens),
+            cacheWriteTokens: max(0, self.cacheWriteTokens - part.cacheWriteTokens))
     }
 }
 
-/// magpie's spend and token totals for the usage window its gateway reports (30 days by default).
+/// magpie's spend and token totals for today and the usage window, summed over every gateway read.
 public struct MagpieUsageSummary: Sendable, Equatable {
     public let periodDays: Int
+    /// The midnight `today` counts from, so a summary kept past it is not shown as the new day's.
+    public let dayStart: Date
+    public let today: MagpieUsageTotals
     public let total: MagpieUsageTotals
-    /// The daily series, in the order magpie returned it; a day with no traffic may still be listed.
-    public let days: [MagpieUsageDay]
 
-    public init(periodDays: Int, total: MagpieUsageTotals, days: [MagpieUsageDay]) {
+    public init(periodDays: Int, dayStart: Date, today: MagpieUsageTotals, total: MagpieUsageTotals) {
         self.periodDays = periodDays
+        self.dayStart = dayStart
+        self.today = today
         self.total = total
-        self.days = days
     }
 
-    /// The series totals for `date`'s calendar day, compared as dates and not instants: a gateway in
-    /// another zone still means "today" by the day it named, so the card and magpie agree. A day the
-    /// series leaves out had no traffic.
-    ///
-    /// The day is read from a Gregorian calendar carrying the caller's zone: magpie writes Gregorian
-    /// dates, and a user's Japanese or Buddhist calendar would number the same day differently.
-    public func totals(onDayOf date: Date, calendar: Calendar) -> MagpieUsageTotals {
-        var gregorian = Calendar(identifier: .gregorian)
-        gregorian.timeZone = calendar.timeZone
-        let components = gregorian.dateComponents([.year, .month, .day], from: date)
-        guard let year = components.year, let month = components.month, let day = components.day else {
-            return .zero
-        }
-        let key = String(format: "%04d-%02d-%02d", year, month, day)
-        return self.days.first { $0.dayKey == key }?.totals ?? .zero
+    /// Today's totals as of `now`: nothing yet when the summary was read before `now`'s midnight.
+    public func today(asOf now: Date, calendar: Calendar) -> MagpieUsageTotals {
+        calendar.startOfDay(for: now) == self.dayStart ? self.today : .zero
     }
 }
 
-/// Reads the gateway's usage totals from the magpie endpoint that sits beside its quotas endpoint.
+/// One magpie gateway whose usage the summary counts.
+public struct MagpieUsageGateway: Sendable, Equatable {
+    public let usageURL: URL
+    public let apiKey: String?
+    /// This gateway's providers that forward calls to another gateway in the same read: that
+    /// gateway logs those calls too, so they are counted there and not here.
+    public let forwardingProviders: Set<String>
+
+    public init(usageURL: URL, apiKey: String? = nil, forwardingProviders: Set<String> = []) {
+        self.usageURL = usageURL
+        self.apiKey = apiKey
+        self.forwardingProviders = forwardingProviders
+    }
+}
+
+/// Reads the usage totals from the magpie endpoint that sits beside its quotas endpoint, and from
+/// the gateways of other computers configured beside it.
 ///
-/// Like the quotas read, the request is unauthenticated and carries no provider credentials.
+/// This computer's gateway is read without credentials; another computer's needs a gateway key.
 public enum MagpieUsageReader {
     public typealias Transport = MagpieQuotasReader.Transport
 
-    static let defaultPeriodDays = 30
-    /// The usage body carries a per-day series and magpie's session list; it is as large as the history
-    /// read's and gets the same cap, which the quotas endpoint's 1 MiB would reject today.
+    static let periodDays = 30
+    /// The usage body carries magpie's session list; it is as large as the history read's and gets
+    /// the same cap, which the quotas endpoint's 1 MiB would reject today.
     static let maxResponseBytes = MagpieQuotasReader.maxHistoryResponseBytes
 
     /// The usage endpoint is the sibling of the configured quotas endpoint, so both come from one
@@ -104,21 +121,96 @@ public enum MagpieUsageReader {
         return components.url
     }
 
-    public static func readUsage(
+    /// The gateways the card sums: this computer's, beside its quotas endpoint, then each remote.
+    public static func gateways(
         quotasURL configured: String?,
-        transport: Transport = MagpieQuotasReader.urlSessionTransport) async throws -> MagpieUsageSummary
+        remotes: [MagpieRemoteGatewayConfig]) throws -> [MagpieUsageGateway]
     {
-        guard let url = self.usageURL(fromQuotasURL: configured) else {
+        guard let local = self.usageURL(fromQuotasURL: configured) else {
             throw MagpieQuotasReaderError.invalidURL
         }
+        let forwarding = Set(remotes.compactMap { SettingsValue.cleaned($0.forwardingProvider) })
+        var gateways = [MagpieUsageGateway(usageURL: local, forwardingProviders: forwarding)]
+        for remote in remotes {
+            // The same scheme and host rules as the quotas URL; only the path differs.
+            guard let url = MagpieQuotasReader.quotasURL(from: remote.usageURL),
+                  !remote.usageURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { throw MagpieQuotasReaderError.invalidURL }
+            gateways.append(MagpieUsageGateway(usageURL: url, apiKey: SettingsValue.cleaned(remote.apiKey)))
+        }
+        return gateways
+    }
+
+    /// Reads today and the window from every gateway and sums them. Any gateway that fails fails the
+    /// read: a sum missing one gateway would show as a sudden drop, not as an error.
+    public static func readSummary(
+        gateways: [MagpieUsageGateway],
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        transport: @escaping Transport = MagpieQuotasReader.urlSessionTransport) async throws -> MagpieUsageSummary
+    {
+        let periods = self.periods(now: now, calendar: calendar)
+        let windows = try await withThrowingTaskGroup(
+            of: (isToday: Bool, totals: MagpieUsageTotals).self)
+        { group in
+            for gateway in gateways {
+                for (isToday, period) in [(true, periods.today), (false, periods.window)] {
+                    group.addTask {
+                        let window = try await self.readWindow(gateway, period: period, transport: transport)
+                        return (isToday, window.counted(without: gateway.forwardingProviders))
+                    }
+                }
+            }
+            var today = MagpieUsageTotals.zero
+            var total = MagpieUsageTotals.zero
+            for try await result in group {
+                if result.isToday {
+                    today += result.totals
+                } else {
+                    total += result.totals
+                }
+            }
+            return (today, total)
+        }
+        return MagpieUsageSummary(
+            periodDays: self.periodDays,
+            dayStart: calendar.startOfDay(for: now),
+            today: windows.0,
+            total: windows.1)
+    }
+
+    /// The `period` values for today and the window, as rolling windows ending now that begin at
+    /// this Mac's midnight. magpie's own `today` and `30d` begin at the gateway's midnight, and a
+    /// gateway in another zone would then count a different day.
+    static func periods(now: Date, calendar: Calendar) -> (today: String, window: String) {
+        let midnight = calendar.startOfDay(for: now)
+        let windowStart = calendar.date(byAdding: .day, value: -(self.periodDays - 1), to: midnight) ?? midnight
+        func last(since start: Date) -> String {
+            // magpie reads a window of zero as no window at all and answers its 30-day default.
+            "last:\(max(1, Int(now.timeIntervalSince(start).rounded(.up))))s"
+        }
+        return (last(since: midnight), last(since: windowStart))
+    }
+
+    private static func readWindow(
+        _ gateway: MagpieUsageGateway,
+        period: String,
+        transport: Transport) async throws -> MagpieUsageWindow
+    {
+        guard var components = URLComponents(url: gateway.usageURL, resolvingAgainstBaseURL: false) else {
+            throw MagpieQuotasReaderError.invalidURL
+        }
+        components.queryItems = [URLQueryItem(name: "period", value: period)]
+        guard let url = components.url else { throw MagpieQuotasReaderError.invalidURL }
         let data = try await MagpieQuotasReader.get(
             url,
             limit: self.maxResponseBytes,
-            transport: transport)
-        return try self.usage(from: data)
+            transport: transport,
+            apiKey: gateway.apiKey)
+        return try self.window(from: data)
     }
 
-    public static func usage(from data: Data) throws -> MagpieUsageSummary {
+    static func window(from data: Data) throws -> MagpieUsageWindow {
         let response: Response
         do {
             response = try JSONDecoder().decode(Response.self, from: data)
@@ -130,18 +222,15 @@ public enum MagpieUsageReader {
         guard response.counts.cost != nil || response.calls != nil || response.series != nil else {
             throw MagpieQuotasReaderError.malformedUsageResponse
         }
-        let days = (response.series ?? []).compactMap(\.value).compactMap { point in
-            guard let time = point.time, let dayKey = Self.dayKey(time) else {
-                return nil as MagpieUsageDay?
-            }
-            // A non-finite cost would poison every total, so the day is dropped.
-            guard let totals = Self.totals(point.counts) else { return nil }
-            return MagpieUsageDay(dayKey: dayKey, totals: totals)
+        // Each provider's share is summed from its models: magpie's own `providers` list leaves out
+        // a provider switched off since, whose calls in the window still count in the total. A
+        // non-finite cost would poison every total, so such a model is dropped.
+        var providers: [String: MagpieUsageTotals] = [:]
+        for model in (response.models ?? []).compactMap(\.value) {
+            guard let provider = model.provider, let totals = Self.totals(model.counts) else { continue }
+            providers[provider, default: .zero] += totals
         }
-        return MagpieUsageSummary(
-            periodDays: Self.periodDays(response.period),
-            total: Self.totals(response.counts) ?? .zero,
-            days: days)
+        return MagpieUsageWindow(total: Self.totals(response.counts) ?? .zero, providers: providers)
     }
 
     /// magpie sends a cost as an integer when nothing was spent and a decimal otherwise; both decode
@@ -157,32 +246,9 @@ public enum MagpieUsageReader {
             cacheWriteTokens: counts.cacheWrite ?? 0)
     }
 
-    /// magpie's period reads "30d"; anything unreadable falls back to the gateway's usual window.
-    static func periodDays(_ period: String?) -> Int {
-        guard let period,
-              let days = Int(period.trimmingCharacters(in: CharacterSet(charactersIn: "dD"))),
-              days > 0
-        else { return self.defaultPeriodDays }
-        return days
-    }
-
-    /// The date part of an ISO 8601 timestamp, read as written in its own offset. Parsing it as a
-    /// `Date` would collapse gateway midnight and Mac midnight into one instant comparison.
-    static func dayKey(_ time: String) -> String? {
-        guard time.count >= 10 else { return nil }
-        let key = String(time.prefix(10))
-        let parts = key.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count == 3,
-              parts[0].count == 4, Int(parts[0]) != nil,
-              parts[1].count == 2, Int(parts[1]) != nil,
-              parts[2].count == 2, Int(parts[2]) != nil
-        else { return nil }
-        return key
-    }
-
     // MARK: - Wire format
 
-    /// The counts magpie writes both for the whole window and for each series day.
+    /// The counts magpie writes for the whole window and for each provider's share of it.
     private struct Counts: Decodable {
         let cost: Double?
         let input: Int?
@@ -198,36 +264,51 @@ public enum MagpieUsageReader {
     }
 
     private struct Response: Decodable {
-        let period: String?
         let calls: Int?
-        let series: [Lenient<SeriesPoint>]?
+        /// Only checked for presence: a usage answer carries it, other endpoints' do not.
+        let series: [Lenient<Ignored>]?
+        let models: [Lenient<ModelGroup>]?
         let counts: Counts
 
         enum CodingKeys: String, CodingKey {
-            case period, calls, series
+            case calls, series, models
         }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            self.period = try container.decodeIfPresent(String.self, forKey: .period)
             self.calls = try container.decodeIfPresent(Int.self, forKey: .calls)
-            self.series = try container.decodeIfPresent([Lenient<SeriesPoint>].self, forKey: .series)
+            self.series = try container.decodeIfPresent([Lenient<Ignored>].self, forKey: .series)
+            self.models = try container.decodeIfPresent([Lenient<ModelGroup>].self, forKey: .models)
             self.counts = try Counts(from: decoder)
         }
     }
 
-    private struct SeriesPoint: Decodable {
-        let time: String?
+    private struct Ignored: Decodable {}
+
+    private struct ModelGroup: Decodable {
+        let provider: String?
         let counts: Counts
 
         enum CodingKeys: String, CodingKey {
-            case time
+            case provider
         }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            self.time = try container.decodeIfPresent(String.self, forKey: .time)
+            self.provider = try container.decodeIfPresent(String.self, forKey: .provider)
             self.counts = try Counts(from: decoder)
+        }
+    }
+}
+
+/// One gateway's answer for one period: its totals and each provider's share of them.
+struct MagpieUsageWindow: Equatable {
+    let total: MagpieUsageTotals
+    let providers: [String: MagpieUsageTotals]
+
+    func counted(without forwarding: Set<String>) -> MagpieUsageTotals {
+        forwarding.reduce(self.total) { total, id in
+            self.providers[id].map(total.subtracting) ?? total
         }
     }
 }

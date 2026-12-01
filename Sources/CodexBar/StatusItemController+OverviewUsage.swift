@@ -21,7 +21,7 @@ struct OverviewUsageCardModel {
 
     init(summary: MagpieUsageSummary, now: Date = Date(), calendar: Calendar = .current) {
         self.titleText = L("Usage & Spend")
-        self.today = Self.side(L("Today"), summary.totals(onDayOf: now, calendar: calendar))
+        self.today = Self.side(L("Today"), summary.today(asOf: now, calendar: calendar))
         self.period = Self.side(spendDashboardDayRangeText(summary.periodDays), summary.total)
     }
 

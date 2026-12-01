@@ -43,6 +43,11 @@ extension SettingsStore {
         }
     }
 
+    /// Other computers' gateways whose usage the Overview card adds; set in config.json only.
+    var magpieRemoteGateways: [MagpieRemoteGatewayConfig] {
+        self.configSnapshot.magpie?.remoteGateways ?? []
+    }
+
     var magpieTakeoverWireIDs: Set<String> {
         get { Set(self.userDefaults.stringArray(forKey: "magpieTakeoverProviderIDs") ?? []) }
         set { self.userDefaults.set(newValue.sorted(), forKey: "magpieTakeoverProviderIDs") }

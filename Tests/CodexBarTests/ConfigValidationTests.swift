@@ -4,6 +4,21 @@ import Testing
 
 struct ConfigValidationTests {
     @Test
+    func `reports a remote magpie gateway whose usage URL is not http`() {
+        let config = CodexBarConfig(
+            providers: [],
+            magpie: MagpieSourceConfig(enabled: true, remoteGateways: [
+                MagpieRemoteGatewayConfig(usageURL: "http://tars.local:3425/v1/magpie/usage"),
+                MagpieRemoteGatewayConfig(usageURL: "tars.local:3425"),
+            ]))
+        let issues = CodexBarConfigValidator.validate(config).filter {
+            $0.code == "invalid_magpie_remote_usage_url"
+        }
+
+        #expect(issues.map(\.field) == ["magpie.remoteGateways[1].usageURL"])
+    }
+
+    @Test
     func `reports unsafe hook rule fields`() {
         let invalidRules = [
             HookRule(id: "duplicate", event: .quotaLow, provider: "unknown", threshold: 1.1, executable: "echo"),

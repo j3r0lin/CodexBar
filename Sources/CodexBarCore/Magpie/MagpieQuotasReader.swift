@@ -126,16 +126,21 @@ public enum MagpieQuotasReader {
         return try self.rows(from: data)
     }
 
-    /// The GET every magpie read shares: no credentials, JSON accept, and a size cap the caller picks.
+    /// The GET every magpie read shares: JSON accept and a size cap the caller picks. Only a read of
+    /// another computer's gateway carries a key; this computer's answers loopback without one.
     static func get(
         _ url: URL,
         limit: Int,
         transport: Transport,
+        apiKey: String? = nil,
         timeout: TimeInterval = Self.defaultTimeout) async throws -> Data
     {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let apiKey {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
         let (data, response) = try await transport(request)
         try Task.checkCancellation()
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {

@@ -226,8 +226,11 @@ extension UsageStore {
         let transport = self.magpieTransport
         async let history = try? MagpieQuotasReader.readHistory(quotasURL: quotasURL, transport: transport)
         // The usage totals ride along with the quota read too, so a slow usage endpoint holds up the
-        // menu no longer than a slow history read does.
-        async let usage = try? MagpieUsageReader.readUsage(quotasURL: quotasURL, transport: transport)
+        // menu no longer than a slow history read does. They sum this gateway and the remote ones.
+        let remotes = self.settings.magpieRemoteGateways
+        async let usage = try? MagpieUsageReader.readSummary(
+            gateways: MagpieUsageReader.gateways(quotasURL: quotasURL, remotes: remotes),
+            transport: transport)
         do {
             let read = try await MagpieQuotasReader.readRows(
                 quotasURL: quotasURL,
@@ -245,9 +248,9 @@ extension UsageStore {
             let incoming = MagpieAccountProjection.snapshots(from: rows)
             var snapshots = incoming
             var retainedProviders: [String] = []
-            /// Retention groups by native provider: fresh rows under any wire ID of a provider
-            /// retire the retained rows of every wire ID of that provider, so a wire-ID rename
-            /// never leaves a stale last-known card behind. Unknown providers group by wire ID.
+            // Retention groups by native provider: fresh rows under any wire ID of a provider
+            // retire the retained rows of every wire ID of that provider, so a wire-ID rename
+            // never leaves a stale last-known card behind. Unknown providers group by wire ID.
             func retentionKey(of account: MagpieAccountSnapshot) -> String {
                 account.provider.nativeProvider.map { "native:\($0.rawValue)" }
                     ?? "wire:\(account.provider.wireID)"
