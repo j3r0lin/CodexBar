@@ -563,6 +563,26 @@ The accepted multi-account design in
   `7 days · <Model>` → that model's scoped weekly lane; other names are dropped. `used` is the used percentage,
   `resetsAt` is optional, and `readAt` is the measurement time. Windows with negative `used` are dropped; values above
   100 are shown as reported. A malformed row, or a row without an email, is skipped without discarding the rest.
+- Usage card: the Overview's Usage & Spend card reads `/v1/magpie/usage` beside the quotas URL for today and the last
+  30 days, both counted from this Mac's midnight (sent as `period=last:<seconds>s`, so a gateway in another time zone
+  counts the same instants). Gateways on other computers are added through `magpie.remoteGateways` in
+  `~/.config/codexbar/config.json`, which has no Preferences UI:
+
+  ```json
+  "magpie": {
+    "enabled": true,
+    "remoteGateways": [
+      { "usageURL": "http://other-mac.local:3425/v1/magpie/usage", "apiKey": "<read-only gateway key>", "forwardingProvider": "other-mac" }
+    ]
+  }
+  ```
+
+  `apiKey` is sent as `Authorization: Bearer` to that gateway only; a `magpie gateway-key add <name> --read-only` key
+  is enough. `forwardingProvider` names this Mac's magpie provider that forwards calls to that gateway: the remote
+  gateway logs those calls too, so their share is subtracted from this Mac's totals. App Transport Security lets plain
+  `http` reach only `.local` names, unqualified host names and private-range IPs (`10.x`, `172.16–31.x`, `192.168.x`);
+  a Tailscale `100.x` address or a `*.ts.net` name fails with `NSURLErrorAppTransportSecurityRequiresSecureConnection`
+  (-1022) and needs `https`. If any gateway fails, the card keeps the last full sum rather than showing a partial one.
 - Accounts: every Claude row is a card, even when only one exists. The row marked `last: true` is active (it drives the
   menu-bar icon and widgets); without one, the first row is active. Labels use `alias`, otherwise the email from
   `user` (`<email> · <organization>`), with the organization appended when two rows share an email. Hide Personal Info
