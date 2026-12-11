@@ -13,8 +13,10 @@ struct PaceCapLimitsTests {
     /// entry names an account the fixture does not have; the last two are malformed and skipped.
     private static let limitsJSON = """
     {"accounts":[
-      {"provider":"claude","user":"first@example.com · Example Org","window":"7 days","allowance":80},
-      {"provider":"codex","user":"first@example.com · Example Org","window":"5 hours","allowance":5},
+      {"provider":"claude","user":"first@example.com · Example Org","window":"7 days","allowance":80,
+       "until":"2100-01-01T00:00:00.000Z"},
+      {"provider":"codex","user":"first@example.com · Example Org","window":"5 hours","allowance":5,
+       "until":"2100-01-01T00:00:00.000Z"},
       {"provider":"claude","user":"second@example.com · Example Org","window":"7 days"},
       {"unexpected":true}
     ]}
@@ -75,6 +77,23 @@ struct PaceCapLimitsTests {
         #expect(used.filter { $0.key != "7d" }.values.allSatisfy { $0 == nil })
         #expect(try self.allowances(store, email: "first@example.com", showsRemaining: true)["7d"] == 20)
         #expect(try self.allowances(store, email: "second@example.com").values.allSatisfy { $0 == nil })
+    }
+
+    /// The hook last ran before the account's day ended, say overnight with no requests: yesterday's
+    /// allowance no longer says how far it may go today.
+    @Test
+    func `an allowance whose day is over is not marked`() async throws {
+        let store = try self.store(limits: """
+        {"accounts":[
+          {"provider":"claude","user":"first@example.com · Example Org","window":"7 days","allowance":98,
+           "until":"2020-01-01T00:00:00.000Z"}
+        ]}
+        """)
+        await store.refreshMagpieAccounts()
+
+        let lines = try self.allowances(store, email: "first@example.com")
+        #expect(!lines.isEmpty)
+        #expect(lines.values.allSatisfy { $0 == nil })
     }
 
     @Test(arguments: [nil, "not json", #"{"accounts":[]}"#])
