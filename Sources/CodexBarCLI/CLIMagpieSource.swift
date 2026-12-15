@@ -23,7 +23,7 @@ actor CLIMagpieSource {
         guard configuration?.enabled == true else { return .native }
         var discoverySucceeded = false
         do {
-            let rows = try await self.rows(quotasURL: configuration?.quotasURL)
+            let rows = try await self.rows(configuration: configuration)
             self.ownedWireIDs.formUnion(rows.map { MagpieProviderMapping.ownedWireID(for: $0.provider) })
             discoverySucceeded = true
         } catch {}
@@ -34,10 +34,14 @@ actor CLIMagpieSource {
             discoverySucceeded: discoverySucceeded)
     }
 
-    func rows(quotasURL: String?) async throws -> [MagpieQuotaRow] {
+    func rows(configuration: MagpieSourceConfig?) async throws -> [MagpieQuotaRow] {
         if let task { return try await task.value }
         let transport = self.transport
-        let task = Task { try await MagpieQuotasReader.readRows(quotasURL: quotasURL, transport: transport) }
+        let quotasURL = configuration?.quotasURL
+        let remotes = configuration?.remoteGateways ?? []
+        let task = Task {
+            try await MagpieQuotasReader.readRows(quotasURL: quotasURL, remotes: remotes, transport: transport)
+        }
         self.task = task
         do {
             let rows = try await task.value
@@ -77,7 +81,7 @@ extension CodexBarCLI {
         let route = await tokenContext.magpieSource.route(for: provider, configuration: tokenContext.config.magpie)
         guard !route.isNative else { return await native() }
         do {
-            let rows = try await tokenContext.magpieSource.rows(quotasURL: tokenContext.config.magpie?.quotasURL)
+            let rows = try await tokenContext.magpieSource.rows(configuration: tokenContext.config.magpie)
             let accounts = MagpieAccountProjection.snapshots(from: rows)
             guard let account = accounts.first(where: { $0.provider.nativeProvider == provider && $0.isActive }),
                   let usage = MagpieUsageProjection.usageSnapshot(for: account)
@@ -109,7 +113,7 @@ extension CodexBarCLI {
         guard !wireIDs.isEmpty || switchSuspended else { return nil }
         var output = UsageCommandOutput()
         do {
-            let rows = try await tokenContext.magpieSource.rows(quotasURL: tokenContext.config.magpie?.quotasURL)
+            let rows = try await tokenContext.magpieSource.rows(configuration: tokenContext.config.magpie)
             let listsProvider = rows.contains { wireIDs.contains(MagpieProviderMapping.ownedWireID(for: $0.provider)) }
             var previouslyOwned = false
             for wireID in wireIDs where await tokenContext.magpieSource.owns(wireID) {

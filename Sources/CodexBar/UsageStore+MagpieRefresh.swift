@@ -234,6 +234,7 @@ extension UsageStore {
         do {
             let read = try await MagpieQuotasReader.readRows(
                 quotasURL: quotasURL,
+                remotes: remotes,
                 transport: transport)
             let rows = self.paceCapLimitsURL.flatMap(PaceCapLimits.read(from:))?.applied(to: read, now: Date()) ?? read
             let fetchedHistory = await history

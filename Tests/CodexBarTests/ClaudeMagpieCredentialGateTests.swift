@@ -48,7 +48,7 @@ struct CLIMagpieTests {
         #expect(!routes[0].isNative)
         #expect(!routes[1].isNative)
         #expect(routes[2].isNative)
-        _ = try await source.rows(quotasURL: nil)
+        _ = try await source.rows(configuration: nil)
         let requestCount = await counter.count
         #expect(requestCount == 1)
     }
